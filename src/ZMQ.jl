@@ -59,6 +59,7 @@ function __init__()
     if lib_version() < v"3"
         error("ZMQ version $version < 3 is not supported")
     end
+    _warm_gc_free_fn()
     atexit() do
         close(_context)
     end

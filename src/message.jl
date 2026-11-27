@@ -22,6 +22,18 @@ function gc_free_fn(data::Ptr{Cvoid}, hint::Ptr{Cvoid})
     ccall(:uv_async_send,Cint,(Ptr{Cvoid},),hint)
 end
 
+# The one C function pointer to `gc_free_fn`, passed to zmq_msg_init_data.
+_gc_free_fn_ptr() = @cfunction(gc_free_fn, Cint, (Ptr{Cvoid}, Ptr{Cvoid}))
+
+# libzmq calls the free function from its own I/O thread. On Julia 1.12+ a cfunction is compiled on
+# its first call, and a first call on a thread Julia did not start runs type inference there, which
+# can crash if a GC is pending at that moment. Calling it once here, on a Julia thread, compiles it
+# first. The throwaway handle is released by `gc_protect_cb` like any other.
+function _warm_gc_free_fn()
+    ccall(_gc_free_fn_ptr(), Cint, (Ptr{Cvoid}, Ptr{Cvoid}), C_NULL, gc_protect_handle(nothing))
+    return nothing
+end
+
 """
     mutable struct Message <: AbstractArray{UInt8, 1}
 
@@ -95,8 +107,7 @@ mutable struct Message <: AbstractArray{UInt8, 1}
     function Message(origin::Any, m::Ptr{T}, len::Integer) where {T}
         zmsg = new()
         setfield!(zmsg, :handle, gc_protect_handle(origin))
-        gc_free_fn_c = @cfunction(gc_free_fn, Cint, (Ptr{Cvoid}, Ptr{Cvoid}))
-        rc = lib.zmq_msg_init_data(zmsg, m, len, gc_free_fn_c, getfield(zmsg, :handle))
+        rc = lib.zmq_msg_init_data(zmsg, m, len, _gc_free_fn_ptr(), getfield(zmsg, :handle))
         if rc != 0
             gc_free_fn(C_NULL, getfield(zmsg, :handle)) # don't leak memory on error
             throw(StateError(jl_zmq_error_str()))
